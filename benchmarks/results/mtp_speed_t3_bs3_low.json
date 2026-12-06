@@ -1,0 +1,82 @@
+{
+  "label": "mtp_speed_t3_bs3_low",
+  "effort": "low",
+  "thinking_budget": 1536,
+  "passed": 4,
+  "total": 4,
+  "accuracy_pct": 100.0,
+  "pillar_scores": {
+    "code": "1/1",
+    "math": "1/1",
+    "tool": "1/1",
+    "logic": "1/1"
+  },
+  "mean_latency_s": 47.85,
+  "mean_ttft_s": 2.886,
+  "mean_tok_s": 20.37,
+  "mean_decode_tok_s": 21.89,
+  "mean_completion_tokens": 980.8,
+  "total_wall_s": 191.41,
+  "results": [
+    {
+      "id": "code_1_dp_coupons",
+      "pillar": "code",
+      "passed": true,
+      "detail": "PASS",
+      "finish_reason": "stop",
+      "prompt_tokens": 282,
+      "completion_tokens": 1616,
+      "reasoning_chars": 2182,
+      "ttft_s": 4.87,
+      "ttfc_s": 44.097,
+      "latency_s": 83.696,
+      "tok_s": 19.31,
+      "decode_tok_s": 20.5
+    },
+    {
+      "id": "math_3_mfh_cashflow",
+      "pillar": "math",
+      "passed": true,
+      "detail": "got=4057, exp=4057",
+      "finish_reason": "stop",
+      "prompt_tokens": 403,
+      "completion_tokens": 1102,
+      "reasoning_chars": 1004,
+      "ttft_s": 2.002,
+      "ttfc_s": 30.653,
+      "latency_s": 51.103,
+      "tok_s": 21.56,
+      "decode_tok_s": 22.44
+    },
+    {
+      "id": "tool_1_parallel_crm_cal_draft",
+      "pillar": "tool",
+      "passed": true,
+      "detail": "calls=['crm_search_contact', 'calendar_list_busy', 'gmail_create_draft']",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 595,
+      "completion_tokens": 343,
+      "reasoning_chars": 268,
+      "ttft_s": 2.963,
+      "ttfc_s": 6.858,
+      "latency_s": 20.538,
+      "tok_s": 16.7,
+      "decode_tok_s": 19.52
+    },
+    {
+      "id": "logic_1_array_vm",
+      "pillar": "logic",
+      "passed": true,
+      "detail": "got=[5, 1, 11, 14, 14, 8, 20, 11], exp=[5, 1, 11, 14, 14, 8, 20, 11]",
+      "finish_reason": "stop",
+      "prompt_tokens": 327,
+      "completion_tokens": 862,
+      "reasoning_chars": 1088,
+      "ttft_s": 1.71,
+      "ttfc_s": 34.872,
+      "latency_s": 36.045,
+      "tok_s": 23.91,
+      "decode_tok_s": 25.11
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+# Hermes Agent (`~/.hermes/config.yaml`) provider profiles for Looped-Qwen4-35B-A3B
+model:
+  default: /Users/<YOUR_USER>/models/Qwen4-35B-A3B-oQ6e-mtp-ple-offload
+  provider: rapid-mlx
+
+providers:
+  # 1. Daily-Driver Champion (83.3% accuracy, fast tool calls, 0.48s warm APC TTFT)
+  rapid-mlx:
+    api: http://127.0.0.1:8006/v1
+    context_length: 524288
+    extra_body:
+      chat_template_kwargs:
+        enable_thinking: true
+        reasoning_effort: low
+      reasoning_effort: low
+      thinking_budget: 1536
+      temperature: 0.2
+      top_p: 0.9
+    models:
+      - /Users/<YOUR_USER>/models/Qwen4-35B-A3B-oQ6e-mtp-ple-offload
+    name: Looped-Qwen4 T=3 (Low Think 1.5k)
+    request_timeout_seconds: 600
+    stale_timeout_seconds: 240
+
+  # 2. Deep Math & Architecture Profile (100% Math score on benchmark)
+  rapid-mlx-think:
+    api: http://127.0.0.1:8006/v1
+    context_length: 524288
+    extra_body:
+      chat_template_kwargs:
+        enable_thinking: true
+        reasoning_effort: high
+      reasoning_effort: high
+      thinking_budget: 3072
+      temperature: 0.3
+      top_p: 0.9
+    models:
+      - /Users/<YOUR_USER>/models/Qwen4-35B-A3B-oQ6e-mtp-ple-offload
+    name: Looped-Qwen4 T=3 (High Think 3k)
+    request_timeout_seconds: 600
+    stale_timeout_seconds: 240
+
+  # 3. Direct Zero-Think Profile (0 <think> tokens, instant output)
+  rapid-mlx-fast:
+    api: http://127.0.0.1:8006/v1
+    context_length: 524288
+    extra_body:
+      chat_template_kwargs:
+        enable_thinking: false
+        reasoning_effort: 'off'
+      reasoning_effort: 'off'
+      temperature: 0.2
+      top_p: 0.9
+    models:
+      - /Users/<YOUR_USER>/models/Qwen4-35B-A3B-oQ6e-mtp-ple-offload
+    name: Looped-Qwen4 T=3 (Direct / Off)
+    request_timeout_seconds: 600
+    stale_timeout_seconds: 240

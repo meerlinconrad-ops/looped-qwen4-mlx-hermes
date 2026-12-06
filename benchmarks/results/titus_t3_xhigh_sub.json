@@ -1,0 +1,82 @@
+{
+  "label": "titus_t3_xhigh_sub",
+  "effort": "xhigh",
+  "thinking_budget": 3584,
+  "passed": 3,
+  "total": 4,
+  "accuracy_pct": 75.0,
+  "pillar_scores": {
+    "code": "0/1",
+    "math": "1/1",
+    "tool": "1/1",
+    "logic": "1/1"
+  },
+  "mean_latency_s": 137.0,
+  "mean_ttft_s": 3.048,
+  "mean_tok_s": 18.61,
+  "mean_decode_tok_s": 19.31,
+  "mean_completion_tokens": 2576.5,
+  "total_wall_s": 548.05,
+  "results": [
+    {
+      "id": "code_2_preempt_sim",
+      "pillar": "code",
+      "passed": false,
+      "detail": "NameError: name 'schedule_jobs' is not defined",
+      "finish_reason": "stop",
+      "prompt_tokens": 379,
+      "completion_tokens": 4610,
+      "reasoning_chars": 13052,
+      "ttft_s": 6.803,
+      "ttfc_s": 198.818,
+      "latency_s": 251.212,
+      "tok_s": 18.35,
+      "decode_tok_s": 18.86
+    },
+    {
+      "id": "math_2_combinatorics",
+      "pillar": "math",
+      "passed": true,
+      "detail": "got=49, exp=49",
+      "finish_reason": "stop",
+      "prompt_tokens": 171,
+      "completion_tokens": 3594,
+      "reasoning_chars": 7473,
+      "ttft_s": 1.116,
+      "ttfc_s": 184.474,
+      "latency_s": 184.883,
+      "tok_s": 19.44,
+      "decode_tok_s": 19.56
+    },
+    {
+      "id": "tool_1_parallel_crm_cal_draft",
+      "pillar": "tool",
+      "passed": true,
+      "detail": "calls=['crm_search_contact', 'calendar_list_busy', 'gmail_create_draft']",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 596,
+      "completion_tokens": 528,
+      "reasoning_chars": 544,
+      "ttft_s": 2.875,
+      "ttfc_s": 12.665,
+      "latency_s": 30.43,
+      "tok_s": 17.35,
+      "decode_tok_s": 19.16
+    },
+    {
+      "id": "logic_3_german_constrained",
+      "pillar": "logic",
+      "passed": true,
+      "detail": "PASS counts=[11, 10, 10, 10]",
+      "finish_reason": "stop",
+      "prompt_tokens": 234,
+      "completion_tokens": 1574,
+      "reasoning_chars": 4370,
+      "ttft_s": 1.397,
+      "ttfc_s": 78.622,
+      "latency_s": 81.494,
+      "tok_s": 19.31,
+      "decode_tok_s": 19.65
+    }
+  ]
+}

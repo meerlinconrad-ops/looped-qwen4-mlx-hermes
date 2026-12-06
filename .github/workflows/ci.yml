@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile Python modules (syntax check)
+        run: python -m py_compile mlx_integration/looped_qwen4.py mlx_integration/install_patch.py benchmarks/benchmark_suite.py benchmarks/run_all_benchmarks.py
+      - name: Validate shell startup script syntax
+        run: bash -n configs/qwen4_start.sh
+      - name: Run reference solver & benchmark receipt tests
+        run: python -m unittest discover -s tests -v

@@ -1,0 +1,82 @@
+{
+  "label": "mtp_speed_t3_bs0_low",
+  "effort": "low",
+  "thinking_budget": 1536,
+  "passed": 3,
+  "total": 4,
+  "accuracy_pct": 75.0,
+  "pillar_scores": {
+    "code": "0/1",
+    "math": "1/1",
+    "tool": "1/1",
+    "logic": "1/1"
+  },
+  "mean_latency_s": 58.63,
+  "mean_ttft_s": 3.394,
+  "mean_tok_s": 18.02,
+  "mean_decode_tok_s": 19.48,
+  "mean_completion_tokens": 1069.2,
+  "total_wall_s": 234.55,
+  "results": [
+    {
+      "id": "code_1_dp_coupons",
+      "pillar": "code",
+      "passed": false,
+      "detail": "NameError: name 'solve_grid' is not defined",
+      "finish_reason": "stop",
+      "prompt_tokens": 282,
+      "completion_tokens": 1857,
+      "reasoning_chars": 3259,
+      "ttft_s": 5.258,
+      "ttfc_s": 59.378,
+      "latency_s": 103.312,
+      "tok_s": 17.97,
+      "decode_tok_s": 18.94
+    },
+    {
+      "id": "math_3_mfh_cashflow",
+      "pillar": "math",
+      "passed": true,
+      "detail": "got=4057, exp=4057",
+      "finish_reason": "stop",
+      "prompt_tokens": 403,
+      "completion_tokens": 1114,
+      "reasoning_chars": 957,
+      "ttft_s": 2.694,
+      "ttfc_s": 36.007,
+      "latency_s": 59.484,
+      "tok_s": 18.73,
+      "decode_tok_s": 19.62
+    },
+    {
+      "id": "tool_1_parallel_crm_cal_draft",
+      "pillar": "tool",
+      "passed": true,
+      "detail": "calls=['crm_search_contact', 'calendar_list_busy', 'gmail_create_draft']",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 595,
+      "completion_tokens": 353,
+      "reasoning_chars": 268,
+      "ttft_s": 3.484,
+      "ttfc_s": 6.495,
+      "latency_s": 21.567,
+      "tok_s": 16.37,
+      "decode_tok_s": 19.52
+    },
+    {
+      "id": "logic_1_array_vm",
+      "pillar": "logic",
+      "passed": true,
+      "detail": "got=[5, 1, 11, 14, 14, 8, 20, 11], exp=[5, 1, 11, 14, 14, 8, 20, 11]",
+      "finish_reason": "stop",
+      "prompt_tokens": 327,
+      "completion_tokens": 953,
+      "reasoning_chars": 1196,
+      "ttft_s": 2.142,
+      "ttfc_s": 48.583,
+      "latency_s": 50.151,
+      "tok_s": 19.0,
+      "decode_tok_s": 19.85
+    }
+  ]
+}

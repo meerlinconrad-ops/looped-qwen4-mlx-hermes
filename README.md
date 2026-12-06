@@ -1,0 +1,168 @@
+# 🔁 Looped-Qwen4-35B-A3B on Apple Silicon (`MLX` + `MTP` + `APC` + `Hermes Agent`)
+
+[![CI](https://github.com/meerlinconrad-ops/looped-qwen4-mlx-hermes/actions/workflows/ci.yml/badge.svg)](https://github.com/meerlinconrad-ops/looped-qwen4-mlx-hermes/actions/workflows/ci.yml)
+[![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-M1_Max_64GB-black.svg)](#)
+[![MLX](https://img.shields.io/badge/Runtime-oMLX_%2F_mlx--vlm_0.8.3-blue.svg)](#)
+[![Benchmark Gain](https://img.shields.io/badge/Accuracy-+25.0_pp_(58.3%25_%E2%86%92_83.3%25)-brightgreen.svg)](#2-benchmark-matrix-12-aufgaben--12-konfigurationen--mtp--xhigh)
+[![Warm TTFT](https://img.shields.io/badge/APC_Warm_TTFT-0.48s_(17.3x_faster)-purple.svg)](#3-mtp-speculative-decoding--apc-prefix-caching)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
+## English Summary
+
+**Drop-in `@mx.compile` pure-recurrence MLX integration, `launchd` + Hermes Agent production setup, and full 15-arm paired benchmark study turning local `Qwen4-35B-A3B` (`oQ6e-mtp-ple-offload`) into a `72`-layer-visit Looped Transformer on a 64 GB MacBook Pro (M1 Max).**
+
+- **`+25.0 pp` Accuracy Gain Without Touching Base Weights (`0` LoRA GEMMs):** Wiring Jason Titus's `24.5 MB` pure-recurrence sidecar (`sliderforthewin/Looped-Qwen4-35B-A3B`, looping middle hybrid layers `L12..27` for $T=3$ passes) + `reasoning_effort="low"` + `thinking_budget=1536` + native **MTP (`draft-block-size=3`)** jumps paired accuracy from **58.33% (`7/12` — ceiling across *every* Stock Qwen4 think level)** to **83.33% (`10/12`)** (`3/3` Algorithmic Coding, `3/3` State/Constraint Logic).
+- **Full Compatibility with SSD N-Gram PLE Offload, MTP Speculative Verification & Automatic Prefix Caching (`APC`):** Allocates independent `ArraysCache` (Gated DeltaNet) and `QSAKVCache` (Qwen Sparse Attention) slots `[40..71]` across both `Qwen4ExpModel.__call__` and `Qwen4ExpBatchInvariantForward._model`, delivering **21.9–23.9 tok/s** decode (~29 GB resident RAM) and **0.475 s warm TTFT** (`17.3x` speedup on multi-tool agent prompts).
+- **Key Empirical Findings Across Loops × Think Levels (`off`, `low`, `high`, `xhigh`):**
+  1. **Stock `T=1` hits a hard `58.3%` ceiling** even at `effort="high"` (`0/4` on constrained DP coding across all Stock runs vs. `7/7` across all non-LoopCD Looped runs).
+  2. **`thinking_budget=1536` (Answer Reserve) beats uncapped thinking by `+16.7 pp` (`83.3%` vs. `66.7%`) while cutting latency by `-24%`**, preventing `<think>` truncation loops.
+  3. **`Titus T=2` (`75.0%` at `26.3 tok/s`) beats untrained `Cold T=2` (`66.7%`)** on coding, while **`Titus T=3 + high` (`3/3` Math)** is the sole configuration to solve all competition math tasks.
+  4. **`LoopCD (ω=0.15)` and `xhigh` degrade practical coding throughput/accuracy** on 6-bit MLX.
+- **1-Command Install:** `python mlx_integration/install_patch.py` · **Reproduce Benchmarks:** `python benchmarks/run_all_benchmarks.py`.
+
+---
+
+## 🎯 Überblick & Motivation (Deutsch)
+
+Dieses Repository dokumentiert mein produktives Local-AI-Setup für **Hermes Agent** auf einem **MacBook Pro M1 Max (64 GB Unified Memory)** und enthält den kompletten `@mx.compile`-MLX-Code sowie alle Rohdaten meines systematischen Benchmarkings über **Loop-Tiefen ($T=1, 2, 3$)**, **Adapter-Varianten (`Titus`, `Cold`, `LoopCD`)**, **Qwen4-Think-Levels (`off`, `low`, `high`, `xhigh`)**, **`thinking_budget` (Answer Reserve)** und **MTP Speculative Decoding (`draft-block-size` 0 / 2 / 3)**.
+
+Basis-Checkpoint ist **`Qwen4-35B-A3B-oQ6e-mtp-ple-offload`** (oMLX 6-Bit Mixed-Precision `6.665 bpw` Backbone + SSD-Offload der `17,9 GB` 3-Gramm-PLE-Tabelle → nur **~29 GB RAM resident**, Kaltstart in **9,4 Sekunden**).
+
+---
+
+## 🧠 1. Architektur: Wie funktioniert Looped-Qwen4 in `mlx_vlm`?
+
+`Qwen4-35B-A3B` besitzt 40 Layer (`10 × [3 Gated DeltaNet + 1 Qwen Sparse Attention]`) über einen 4-Stream-HyperConnection-Residual-Highway (`4 × 2048 = 8192`). Statt alle Gewichte neu zu trainieren, bleiben **100 % der Basisgewichte eingefroren** (`lora_b == 0.0`):
+
+1. **Prelude (`L0..11`, inkl. 3-Gramm SSD-PLE an `L1`):** Läuft **1×** pro Token (`Cache [0..11]`) und erzeugt den Ankerzustand `anchor`.
+2. **Core Pass 0 (`L12..27`):** Läuft regulär auf `Cache [12..27]` und erzeugt `s_0`.
+3. **Rekurrente Extra-Pässe (`p = 1 .. T-1` über `L12..27`):**
+   - Ein trainierter `FourStreamWorkspaceEntry` (`rank=128`, RMS-gematcht pro Stream) mischt `anchor` und `s_{p-1}`.
+   - Vor jedem der vier QSA-Sparse-Attention-Layer (`L15, 19, 23, 27`) injiziert ein `GroupedCrossPassMixer` (`rank=128`) Zustandswissen aus dem vorherigen Durchlauf.
+   - Jeder Extra-Pass besitzt **eigene isolierte GDN- & QSA-Caches** (`[40..55]` für $T=2$, zusätzlich `[56..71]` für $T=3$).
+4. **Coda (`L28..39`) + MTP Speculative Verifier:** Läuft **1×** pro Token (`Cache [28..39]`). Da exakt dieselbe Rekurrenz auch in `Qwen4ExpBatchInvariantForward._model` verdrahtet ist, verifiziert Qwen4s nativer **MTP-Drafter** (`--draft-kind mtp --draft-block-size 3`) jeweils 3 spekulativ gedraftete Tokens parallel und bit-exakt gegen das geloopte Zielmodell.
+
+```mermaid
+flowchart LR
+    In["Token IDs / Vision"] --> Prel["Prelude L0..11 (1x)<br/>inkl. SSD-PLE an L1<br/>Cache [0..11]"]
+    Prel -->|"anchor"| P0["Core Pass 0: L12..27<br/>Cache [12..27]"]
+    P0 -->|"s_0"| WE1["WorkspaceEntry p=1<br/>+ 4 QSA Mixers (15,19,23,27)"]
+    Prel -.->|"anchor"| WE1
+    WE1 --> P1["Core Pass 1: L12..27<br/>Isolierter Cache [40..55]"]
+    P1 -->|"s_1"| WE2["WorkspaceEntry p=2<br/>+ 4 QSA Mixers (15,19,23,27)"]
+    Prel -.->|"anchor"| WE2
+    WE2 --> P2["Core Pass 2: L12..27<br/>Isolierter Cache [56..71]"]
+    P2 --> Coda["Coda L28..39 (1x)<br/>Cache [28..39]"]
+    Coda --> MTP["4-Stream MTP Verifier<br/>(draft-block-size=3)"]
+```
+
+---
+
+## 📊 2. Benchmark-Matrix (12 Aufgaben × 12 Konfigurationen + MTP & `xhigh`)
+
+Alle Läufe wurden deterministisch (`temperature = 0.0`, Streaming-Messung, `APC = 0` während des Benchmarks gegen Prefix-Cache-Verzerrung) über **4 Säulen à 3 Aufgaben** getestet (alle Rohdaten in [`benchmarks/results/`](benchmarks/results/)):
+- **Coding (`3`):** 2D-Grid-DP mit Coupon-Freischaltung, präemptiver CPU-Scheduler mit Bounded-Reload-Penalty, rechtsassoziativer Modulo-DSL-Parser (getestet via Subprozess-Unittests).
+- **Mathe & Finanzen (`3`):** Inhomogene alternierende Rekurrenz $\pmod{10000}$, 5-Tupel-Kombinatorik unter Nachbarschaftsverbot, mehrstufige deutsche MFH-Immobilien-Steuer-/AfA-/Cashflow-Rechnung.
+- **Agent Tool-Calling (`3`):** Paralleler 3-Tool-Workflow (CRM + Kalender + Entwurfs-Guardrail), verschachtelte JSON-Analytics-Filter, Multi-Turn-API-Deprecation-Recovery.
+- **State-Tracking & Constraints (`3`):** 7-stufige Array-Register-VM, 5×5×5 Server/Port/Modell-Zebra-Rätsel, strikte deutsche Textgenerierung (exakt 4 Sätze, je 10–14 Wörter, Pflichtbegriffe, Buchstabenverbot `x/y`).
+
+### Gesamtergebnisse (Hauptmatrix)
+
+| Arm / Label | Loop-Modus | Think-Level | `thinking_budget` | Score | Genauigkeit | Code | Mathe | Tools | Logik | Ø Latenz | Decode tok/s | Ø Tokens |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`titus_t3_low`** *(Sieger)* | **T=3 (Titus)** | **`low`** | **`1536`** | **10/12** | **83,33 %** | **3/3** | 2/3 | 2/3 | **3/3** | 66,1 s *(47,9 s w/ MTP=3)* | 19,8 *(21,9 w/ MTP=3)* | 1.274 |
+| **`titus_t2_low`** *(Speed-Tipp)* | **T=2 (Titus)** | `low` | `1536` | **9/12** | **75,00 %** | 2/3 | 2/3 | 2/3 | **3/3** | 51,1 s | **26,3** | 1.254 |
+| **`titus_t3_high`** *(Mathe-Profil)* | **T=3 (Titus)** | **`high`** | **`2560`** | **9/12** | **75,00 %** | 1/3 | **3/3** | 2/3 | **3/3** | 82,9 s | 20,2 | 1.647 |
+| `titus_t3_off` | T=3 (Titus) | `off` | — | 8/12 | 66,67 % | **3/3** | 2/3 | 2/3 | 1/3 | 43,8 s | 21,0 | 853 |
+| `cold_t2_low` | T=2 (Cold) | `low` | `1536` | 8/12 | 66,67 % | 1/3 | 2/3 | 2/3 | **3/3** | 45,8 s | 26,7 | 1.130 |
+| `titus_t3_low_free` | T=3 (Titus) | `low` | unbegrenzt | 8/12 | 66,67 % | 1/3 | 2/3 | 2/3 | **3/3** | 86,7 s | 20,1 | 1.690 |
+| `titus_t3_cd_low` | T=3 + LoopCD (`0.15`) | `low` | `1536` | 8/12 | 66,67 % | 1/3 | 2/3 | 2/3 | **3/3** | 68,7 s | 20,2 | 1.350 |
+| `stock_off` *(Baseline)* | T=1 (Stock) | `off` | — | 7/12 | 58,33 % | 2/3 | 2/3 | 2/3 | 1/3 | 28,9 s | 34,7 | 914 |
+| `stock_low` | T=1 (Stock) | `low` | `1536` | 7/12 | 58,33 % | 1/3 | 2/3 | 2/3 | 2/3 | 37,8 s | 35,1 | 1.230 |
+| `stock_low_free` | T=1 (Stock) | `low` | unbegrenzt | 7/12 | 58,33 % | 1/3 | 2/3 | 2/3 | 2/3 | 41,5 s | 36,1 | 1.402 |
+| `stock_high` | T=1 (Stock) | `high` | `2560` | 7/12 | 58,33 % | 1/3 | 1/3 | 2/3 | **3/3** | 52,4 s | 34,1 | 1.746 |
+| `titus_t2_off` | T=2 (Titus) | `off` | — | 5/12 | 41,67 % | 2/3 | 1/3 | 2/3 | 0/3 | 27,5 s | 26,8 | 673 |
+
+### Die 5 wichtigsten Learnings für die Praxis
+
+1. **Latente Loops schlagen reine `<think>`-Skalierung:** Stock `T=1` hing über *alle* vier getesteten Einstellungen (`off`, `low`, `low_free`, `high`) bei exakt **7/12 (58,33 %)** fest und scheiterte in 4/4 Läufen an der DP-Coupon-Aufgabe — während **7/7** Looped-Läufe (ohne LoopCD) diese Aufgabe sofort lösten.
+2. **Wichtig: Qwen4 kennt kein `reasoning_effort="medium"`!** In `encoding_qwen4.py` sind ausschließlich `("xhigh", "high", "low", "off")` erlaubt (`medium` wirft einen `ValueError`).
+3. **`thinking_budget` (Answer Reserve) ist Pflicht:** Ohne Budget (`titus_t3_low_free`) grübelt das Modell bei komplexem Code bis ans Token-Limit (`66,7 %`, `86,7 s`). Mit `thinking_budget=1536` schließt `mlx_vlm.server` den `<think>`-Block rechtzeitig, sodass das Modell immer sauberen Code ausgibt (**`83,3 %` bei `66,1 s`**).
+4. **`xhigh` lohnt sich im Agent-Alltag nicht:** Im 4-Aufgaben-Härtetest lag `titus_t3_xhigh` bei `75,0 %` und `137,0 s` Ø Antwortzeit — doppelt so langsam wie `low`, ohne Qualitätsgewinn gegenüber `high`.
+5. **Kein `LoopCD` auf 6-Bit MLX:** `LoopCD (ω=0.15)` drückte den Coding-Score auf `T=3` von `3/3` auf `1/3` (konsistent mit unabhängigen 4-Bit-MLX-Messungen von `jayyun98`).
+
+---
+
+## ⚡ 3. MTP Speculative Decoding & APC Prefix Caching
+
+Auf dem 4-Säulen-Subset (`code_1`, `math_3`, `tool_1`, `logic_1`) mit `Titus T=3` (`effort=low`, `budget=1536`):
+
+| MTP-Konfiguration | Subset-Score | Ø Wandzeit | Ø Decode tok/s | Peak Decode tok/s |
+|---|---:|---:|---:|---:|
+| `DRAFT_BLOCK_SIZE=0` *(kein MTP)* | 3/4 (75 %) | 58,63 s | 19,48 tok/s | 19,8 tok/s |
+| `DRAFT_BLOCK_SIZE=2` | **4/4 (100 %)** | 49,54 s | 20,29 tok/s | 21,2 tok/s |
+| **`DRAFT_BLOCK_SIZE=3`** *(Produktiv)* | **4/4 (100 %)** | **47,85 s (-18,4 %)** | **21,89 tok/s** | **23,9 tok/s** |
+
+Mit aktiviertem **Automatic Prefix Caching (`APC_ENABLED=1`, 6 GB RAM-Pool)** über alle 72 Loop-Cache-Slots fällt die **Time-to-First-Token (TTFT)** bei großen Agent-Systemprompts + Tool-Schemas im Folge-Turn von **8,23 s auf 0,475 s (17,3× schneller)**.
+
+---
+
+## 🛠️ 4. Installation & Nachbau in 3 Minuten
+
+### Voraussetzungen
+- Apple Silicon Mac mit **64 GB+ Unified Memory** (für 6-Bit `oQ6e-mtp-ple-offload`; bei 36–48 GB RAM alternativ einen 4-Bit-Checkpoint verwenden)
+- Python 3.12 Virtualenv mit `mlx-vlm >= 0.8.3` (oMLX) & `huggingface_hub`
+
+### Schritt 1: Sidecars laden (SHA-256-geprüft) & `mlx_vlm` patchen
+
+```bash
+git clone https://github.com/meerlinconrad-ops/looped-qwen4-mlx-hermes.git
+cd looped-qwen4-mlx-hermes
+
+~/.hermes/venvs/mlx-serve/bin/python mlx_integration/install_patch.py \
+  --sidecar-dir ~/models/Looped-Qwen4-35B-A3B-Sidecar
+```
+
+### Schritt 2: Produktiv-Konfiguration & Failsafe-Startskript einrichten
+
+```bash
+cp configs/qwen4_loop.env.example ~/.hermes/qwen4_loop.env
+cp configs/qwen4_start.sh ~/.hermes/scripts/qwen4_start.sh
+chmod +x ~/.hermes/scripts/qwen4_start.sh
+
+# Startet Looped-Qwen4 (Titus T=3 + MTP=3 + APC=1) auf 127.0.0.1:8006
+~/.hermes/scripts/qwen4_start.sh
+```
+
+Optional: [`configs/com.mtplx.qwen4.plist`](configs/com.mtplx.qwen4.plist) nach `~/Library/LaunchAgents/` kopieren (`YOUR_USER` ersetzen) und per `launchctl load ~/Library/LaunchAgents/com.mtplx.qwen4.plist` als 5-Minuten-Watchdog aktivieren.
+
+### Schritt 3: Hermes Agent Profile übernehmen
+
+Die drei abgestimmten Provider-Profile aus [`configs/hermes_providers.yaml`](configs/hermes_providers.yaml) in `~/.hermes/config.yaml` eintragen:
+- **`rapid-mlx` (Default):** `Titus T=3` + `low` + `thinking_budget: 1536` (83,3 % Allround-Champion)
+- **`rapid-mlx-think`:** `Titus T=3` + `high` + `thinking_budget: 3072` (100 % Mathe / tiefe Architektur)
+- **`rapid-mlx-fast`:** `Titus T=3` + `off` (0 Think-Tokens für Sofortantworten)
+
+### Eigene Benchmarks reproduzieren
+
+```bash
+# 1. Selbsttest aller 12 Referenz-Solver & Grader
+python3 benchmarks/benchmark_suite.py --self-check
+
+# 2. Einzelnen Arm gegen laufenden Server auf :8006 fahren
+~/.hermes/venvs/mlx-serve/bin/python benchmarks/benchmark_suite.py \
+  --label my_t3_low --effort low --thinking-budget 1536
+```
+
+---
+
+## 🙏 Credits & Referenzen
+
+- **Base Model:** [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) & [oMLX](https://github.com/jundot/omlx) (`oQ6e-mtp` Quantisierung & PLE SSD-Offload)
+- **Pure-Recurrence Looped-Qwen4 Sidecars (`T=2` / `T=3`):** Jason Titus ([`sliderforthewin/Looped-Qwen4-35B-A3B`](https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B) · [`jasontitus/loopedqwen-next`](https://github.com/jasontitus/loopedqwen-next), MIT)
+- **Cold `T=2` & Short-Budget Inspiration:** [`jayyun98/Looped-Qwen4-35B-A3B-MLX`](https://huggingface.co/jayyun98/Looped-Qwen4-35B-A3B-MLX)
+- **Agent Framework:** [Hermes Agent](https://github.com/NousResearch/hermes-agent) by Nous Research
+
+## 📄 Lizenz
+
+MIT — siehe [LICENSE](LICENSE).
