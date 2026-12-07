@@ -59,21 +59,42 @@ def install_mlx_vlm_patch() -> None:
     shutil.copyfile(here / "looped_qwen4.py", pkg_dir / "looped_qwen4.py")
     print(f"[OK] Installed {pkg_dir / 'looped_qwen4.py'}")
 
+    shutil.copyfile(here / "fast_kernels.py", pkg_dir / "fast_kernels.py")
+    print(f"[OK] Installed {pkg_dir / 'fast_kernels.py'}")
+
     lang_py = pkg_dir / "language.py"
-    if "get_qwen4_loop_runtime" in lang_py.read_text(encoding="utf-8"):
-        print(f"[OK] {lang_py} already patched — skipping.")
+    if "fast_kernels" in lang_py.read_text(encoding="utf-8"):
+        print(f"[OK] {lang_py} already patched — skipping language patch.")
+    else:
+        if "get_qwen4_loop_runtime" in lang_py.read_text(encoding="utf-8"):
+            raise RuntimeError(
+                f"{lang_py} has the old loop-only patch. Reinstall mlx-vlm==0.8.3 "
+                "before applying the full Phase-2 patch (pristine base required)."
+            )
+        bak = lang_py.with_suffix(f".py.bak-{int(time.time())}")
+        shutil.copy2(lang_py, bak)
+        print(f"[BACKUP] Saved backup to {bak}")
+
+        patch_file = here / "qwen4_exp_language.patch"
+        subprocess.run(
+            ["patch", "-p1", "-d", str(site_packages), "-i", str(patch_file)],
+            check=True,
+        )
+        print(f"[OK] Applied full Looped-Qwen4 + MTP + APC + Fused-Kernel patch to {lang_py}")
+
+    # APC Failsafe in mlx_vlm/generate/ar.py (cold-prefill fallback + prefix-aware admission)
+    ar_py = site_packages / "mlx_vlm/generate/ar.py"
+    if "falling back to uncached cold prefill" in ar_py.read_text(encoding="utf-8"):
+        print(f"[OK] {ar_py} already patched — skipping APC failsafe patch.")
         return
-
-    bak = lang_py.with_suffix(f".py.bak-{int(time.time())}")
-    shutil.copy2(lang_py, bak)
-    print(f"[BACKUP] Saved backup to {bak}")
-
-    patch_file = here / "qwen4_exp_language.patch"
+    ar_bak = ar_py.with_suffix(f".py.bak-{int(time.time())}")
+    shutil.copy2(ar_py, ar_bak)
+    print(f"[BACKUP] Saved backup to {ar_bak}")
     subprocess.run(
-        ["patch", "-p1", "-d", str(site_packages), "-i", str(patch_file)],
+        ["patch", "-p1", "-d", str(site_packages), "-i", str(here / "ar_apc_failsafe.patch")],
         check=True,
     )
-    print(f"[OK] Applied full Looped-Qwen4 + MTP + APC patch to {lang_py}")
+    print(f"[OK] Applied APC failsafe patch to {ar_py}")
 
 
 def main() -> None:

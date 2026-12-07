@@ -1,0 +1,72 @@
+--- a/mlx_vlm/generate/ar.py
++++ b/mlx_vlm/generate/ar.py
+@@ -3003,17 +3003,21 @@
+         candidates = []
+         try:
+             for sequence in sequences:
+-                # Restore each row against its own footprint. The actual padded
+-                # cohort is admitted below, after its prefix lengths are known.
++                # Look up warm APC prefix BEFORE prepare_prefill so _make_room
++                # accounts for prefix_lengths and does not evict the exact-cache
++                # checkpoint this request is about to hit.
++                try:
++                    pick = self._apc_pick_for(sequence, defer_on_pressure=True)
++                except _apc.APCAdmissionError:
++                    pick = None
+                 coordinator.prepare_prefill(
+                     len(sequence[1]),
+                     prefill_step_size=self._prefill_chunk_size(1),
++                    prefix_lengths=[pick["prefix_len"] if pick else 0],
+                     extra_reserve_bytes=merge_reserve,
+                 )
+-                try:
+-                    pick = self._apc_pick_for(sequence, defer_on_pressure=True)
+-                except _apc.APCAdmissionError:
+-                    continue
++                if pick is not None and pick.get("evicted"):
++                    pick = None
+                 candidates.append((sequence, pick))
+             if not candidates:
+                 return [], []
+@@ -3568,24 +3572,32 @@
+                 if active_uids or defer_admission_error:
+                     return prompt_responses
+                 uid = self._unprocessed_sequences[0][0]
+-                raise _apc.APCAdmissionError(
+-                    "The request cannot fit the APC prefill memory budget even alone. "
+-                    "Reduce the context length or memory reserve.",
+-                    uid=uid,
++                logger.warning(
++                    "APC prefill budget exceeded for solo request=%s (len=%d); "
++                    "falling back to uncached cold prefill instead of failing",
++                    uid,
++                    len(self._unprocessed_sequences[0][1]),
+                 )
++                mx.clear_cache()
++                sequences = list(self._unprocessed_sequences[:1])
++                picks = None
+             self._prefill_wait_key = None
+             try:
+                 mixed = self._build_mixed_prompt_batch(sequences, picks=picks)
+             except _apc.APCAdmissionError:
+                 for pick in picks or []:
+                     self._release_prefill_pick(pick)
+-                self._prefill_wait_key = wait_key
+                 if active_uids or defer_admission_error:
++                    self._prefill_wait_key = wait_key
+                     return prompt_responses
+-                raise _apc.APCAdmissionError(
+-                    "Insufficient memory to merge the APC prefill cache",
+-                    uid=sequences[0][0],
+-                ) from None
++                logger.warning(
++                    "APC warm cache merge exceeded memory for solo request=%s; "
++                    "falling back to uncached cold prefill",
++                    sequences[0][0],
++                )
++                mx.clear_cache()
++                mixed = None
++                picks = None
+             except BaseException:
+                 for pick in picks or []:
+                     self._release_prefill_pick(pick)

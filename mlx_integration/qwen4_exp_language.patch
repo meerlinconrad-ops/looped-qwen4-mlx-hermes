@@ -1,14 +1,149 @@
---- a/mlx_vlm/models/qwen4_exp/language.py	2026-12-04 15:34:55
-+++ a/mlx_vlm/models/qwen4_exp/language.py	2026-12-06 15:48:15
-@@ -38,6 +38,7 @@
+--- a/mlx_vlm/models/qwen4_exp/language.py
++++ b/mlx_vlm/models/qwen4_exp/language.py
+@@ -38,6 +38,16 @@
  from ..qwen3_5.speculative_verifier import Qwen3_5BatchInvariantForward
  from ..qwen3_5_moe.language import Qwen3_5MoeSparseMoeBlock
  from .config import ModelConfig, TextConfig
++from .fast_kernels import (
++    EAGER_DISPATCH_EVERY,
++    EAGER_DISPATCH_MAX_ROWS,
++    EAGER_DISPATCH_WARMUP,
++    depthwise_conv1d,
++    fast_gated_rms_norm,
++    fast_hyper_connection,
++    fast_rms_norm,
++)
 +from .looped_qwen4 import get_qwen4_loop_runtime, loop_cache_to_layer_idx
  from .qsa_kernel import dispatch_qsa_attention
  
  
-@@ -1665,8 +1666,11 @@
+@@ -766,7 +776,7 @@
+         self.weight = mx.zeros(dim)
+ 
+     def __call__(self, x: mx.array) -> mx.array:
+-        return _qwen4_rms_norm(self.group_size, self.eps)(x, self.weight)
++        return fast_rms_norm(self, x)
+ 
+ 
+ class Qwen4ExpRMSNormGated(nn.Module):
+@@ -777,14 +787,7 @@
+         self.weight = mx.ones(dim)
+ 
+     def __call__(self, x: mx.array, gate: mx.array) -> mx.array:
+-        dtype = x.dtype
+-        y = mx.fast.rms_norm(x, self.weight, self.eps).astype(mx.float32)
+-        gate = gate.astype(mx.float32)
+-        if self.activation == "sigmoid":
+-            gate = mx.sigmoid(gate)
+-        else:
+-            gate = nn.silu(gate)
+-        return (y * gate).astype(dtype)
++        return fast_gated_rms_norm(self, x, gate)
+ 
+ 
+ class Qwen4ExpGatedDeltaNet(Qwen3_5GatedDeltaNet):
+@@ -797,12 +800,7 @@
+         )
+ 
+     def _normalize_qk(self, q: mx.array, k: mx.array):
+-        # Transformers/FLA uses L2 normalization (epsilon after the sum),
+-        # followed by the usual 1/sqrt(head_dim) query scaling.
+-        scale = q.shape[-1] ** -0.5
+-        q = q * mx.rsqrt(mx.sum(mx.square(q), axis=-1, keepdims=True) + 1e-6)
+-        k = k * mx.rsqrt(mx.sum(mx.square(k), axis=-1, keepdims=True) + 1e-6)
+-        return q * scale, k
++        return _qwen4_normalize_gated_delta_qk(q, k)
+ 
+     def _project_gates(self, inputs: mx.array):
+         return (
+@@ -1165,6 +1163,7 @@
+         super().__init__()
+         self.hc_count = config.hc_count
+         self.hidden_size = config.hidden_size
++        self.hc_lowrank = config.hc_lowrank
+         hc_hidden_size = self.hc_count * self.hidden_size
+         self.hc_norm = Qwen4ExpRMSNorm(
+             hc_hidden_size,
+@@ -1182,20 +1181,13 @@
+                 hc_hidden_size, self.hc_count, bias=False
+             )
+ 
+-    def __call__(self, hyper_input: mx.array):
+-        normed = self.hc_norm(hyper_input)
+-        activate, mix_streams, injection_gate = _qwen4_hyper_pointwise(
+-            self.hc_count, self.hidden_size
+-        )
+-        mix = activate(self.input_mix_weight_down(normed))
+-        mixed_input = mix_streams(self.input_mix_weight_up(mix), normed)
+-        if "block_inject_weight" not in self:
+-            return mixed_input
+-        injection = _row_invariant_quantized_projection(
+-            self.block_inject_weight, normed
+-        )
+-        injection_weights = injection_gate(injection)
+-        return mixed_input, hyper_input, injection_weights
++    def __call__(
++        self,
++        hyper_input: mx.array,
++        *,
++        write: Optional[tuple[mx.array, mx.array]] = None,
++    ):
++        return fast_hyper_connection(self, hyper_input, write=write)
+ 
+ 
+ class Qwen4ExpSparseMoeBlock(Qwen3_5MoeSparseMoeBlock):
+@@ -1480,7 +1472,7 @@
+         conv_input = mx.concatenate([state, x], axis=1)
+         if cache is not None:
+             cache.update_window(2, conv_input, self.short_conv_state_len)
+-        return nn.silu(self.conv1d(conv_input))
++        return nn.silu(depthwise_conv1d(self.conv1d, conv_input))
+ 
+     def __call__(
+         self,
+@@ -1539,14 +1531,20 @@
+         mask: Optional[mx.array],
+         cache: Optional[Any],
+         position_ids: Optional[mx.array],
++        *,
++        write: Optional[tuple[mx.array, mx.array]] = None,
++        defer_write: bool = False,
+     ):
+         if "ple" in self:
++            if write is not None:
++                hidden_states = _qwen4_inject(write[0], hidden_states, write[1])
++                write = None
+             hidden_states = hidden_states + self.ple(
+                 hidden_states, input_ids, cache, mask
+             )
+ 
+         mixed, hyper_input, injection_weights = self.attn_hyper_connection(
+-            hidden_states
++            hidden_states, write=write
+         )
+         if self.is_linear:
+             branch = self.linear_attn(mixed, mask=mask, cache=cache)
+@@ -1554,13 +1552,14 @@
+             branch = self.self_attn(
+                 mixed, mask=mask, cache=cache, position_ids=position_ids
+             )
+-        injection = branch[..., None, :] * injection_weights[..., None]
+-        hidden_states = hyper_input + injection.reshape(*hyper_input.shape)
+ 
+-        mixed, hyper_input, injection_weights = self.mlp_hyper_connection(hidden_states)
++        mixed, hyper_input, injection_weights = self.mlp_hyper_connection(
++            hyper_input, write=(branch, injection_weights)
++        )
+         branch = self.mlp(mixed)
+-        injection = branch[..., None, :] * injection_weights[..., None]
+-        return hyper_input + injection.reshape(*hyper_input.shape)
++        if defer_write:
++            return hyper_input, (branch, injection_weights)
++        return _qwen4_inject(branch, hyper_input, injection_weights)
+ 
+ 
+ def _create_qwen4_exp_attention_mask(h: mx.array, cache):
+@@ -1665,8 +1664,11 @@
                          current_cache.append(_extract_row_cache(cache_entry, row))
                  if pad == hidden_states.shape[1]:
                      row_outputs.append(mx.zeros_like(hidden_states[row : row + 1]))
@@ -21,7 +156,7 @@
                          if (
                              isinstance(cache_entry, ArraysCache)
                              and "ple" in layer
-@@ -1721,17 +1725,90 @@
+@@ -1721,17 +1723,157 @@
              ssm_mask = mask
  
          capture = set(capture_layer_ids or [])
@@ -33,52 +168,93 @@
 -                mask=layer_mask,
 -                cache=layer_cache,
 -                position_ids=position_ids,
--            )
--            if hidden_sink is not None and index in capture:
--                hidden_sink.append(self.hyper_connection_mixer(hidden_states))
++        eager = (
++            hidden_states.shape[0] * hidden_states.shape[1] <= EAGER_DISPATCH_MAX_ROWS
++        )
++        step = 0
++        write = None
 +        loop_rt = get_qwen4_loop_runtime(self.args)
 +        if loop_rt is None or loop_rt.num_passes <= 1:
 +            for index, (layer, layer_cache) in enumerate(zip(self.layers, cache)):
 +                layer_mask = ssm_mask if layer.is_linear else fa_mask
-+                hidden_states = layer(
++                hidden_states, write = layer(
 +                    hidden_states,
 +                    inputs,
 +                    mask=layer_mask,
 +                    cache=layer_cache,
 +                    position_ids=position_ids,
++                    write=write,
++                    defer_write=True,
 +                )
++                if eager and (
++                    step < EAGER_DISPATCH_WARMUP or step % EAGER_DISPATCH_EVERY == 0
++                ):
++                    mx.async_eval(hidden_states, *write)
++                step += 1
 +                if hidden_sink is not None and index in capture:
-+                    hidden_sink.append(self.hyper_connection_mixer(hidden_states))
++                    mixed_cap, hidden_states = self.hyper_connection_mixer(
++                        hidden_states, write=write
++                    )
++                    write = None
++                    hidden_sink.append(mixed_cap)
 +        else:
 +            n_layers = len(self.layers)
 +            needed_caches = n_layers + (loop_rt.num_passes - 1) * loop_rt.core_span
 +            if len(cache) < needed_caches:
 +                cache = list(cache) + [None] * (needed_caches - len(cache))
 +            # 1. Prelude L0..11 (runs once per token)
++            last_prelude = loop_rt.core_start - 1
 +            for index in range(loop_rt.core_start):
 +                layer = self.layers[index]
 +                layer_mask = ssm_mask if layer.is_linear else fa_mask
-+                hidden_states = layer(
++                defer = index < last_prelude and not (
++                    hidden_sink is not None and index in capture
++                )
++                out = layer(
 +                    hidden_states,
 +                    inputs,
 +                    mask=layer_mask,
 +                    cache=cache[index],
 +                    position_ids=position_ids,
++                    write=write,
++                    defer_write=defer,
 +                )
++                if defer:
++                    hidden_states, write = out
++                else:
++                    hidden_states, write = out, None
++                if eager and (
++                    step < EAGER_DISPATCH_WARMUP or step % EAGER_DISPATCH_EVERY == 0
++                ):
++                    mx.async_eval(hidden_states, *(write or ()))
++                step += 1
 +                if hidden_sink is not None and index in capture:
 +                    hidden_sink.append(self.hyper_connection_mixer(hidden_states))
 +            anchor = hidden_states
 +            # 2. Core Pass 0 L12..27 (cache[12..27])
++            last_core = loop_rt.core_end - 1
 +            for index in range(loop_rt.core_start, loop_rt.core_end):
 +                layer = self.layers[index]
 +                layer_mask = ssm_mask if layer.is_linear else fa_mask
-+                hidden_states = layer(
++                defer = index < last_core
++                out = layer(
 +                    hidden_states,
 +                    inputs,
 +                    mask=layer_mask,
 +                    cache=cache[index],
 +                    position_ids=position_ids,
++                    write=write,
++                    defer_write=defer,
 +                )
++                if defer:
++                    hidden_states, write = out
++                else:
++                    hidden_states, write = out, None
++                if eager and (
++                    step < EAGER_DISPATCH_WARMUP or step % EAGER_DISPATCH_EVERY == 0
++                ):
++                    mx.async_eval(hidden_states, *(write or ()))
++                step += 1
 +            s_first = hidden_states
 +            s_prev = s_first
 +            s_penultimate = None
@@ -98,6 +274,11 @@
 +                        cache=cache[slot_base + j],
 +                        position_ids=position_ids,
 +                    )
++                    if eager and (
++                        step < EAGER_DISPATCH_WARMUP or step % EAGER_DISPATCH_EVERY == 0
++                    ):
++                        mx.async_eval(hidden_states)
++                    step += 1
 +                    if (
 +                        p == loop_rt.num_passes - 1
 +                        and hidden_sink is not None
@@ -111,63 +292,187 @@
 +            for index in range(loop_rt.core_end, n_layers):
 +                layer = self.layers[index]
 +                layer_mask = ssm_mask if layer.is_linear else fa_mask
-+                hidden_states = layer(
++                hidden_states, write = layer(
 +                    hidden_states,
 +                    inputs,
 +                    mask=layer_mask,
 +                    cache=cache[index],
 +                    position_ids=position_ids,
++                    write=write,
++                    defer_write=True,
 +                )
++                if eager and (
++                    step < EAGER_DISPATCH_WARMUP or step % EAGER_DISPATCH_EVERY == 0
++                ):
++                    mx.async_eval(hidden_states, *write)
++                step += 1
 +                if hidden_sink is not None and index in capture:
-+                    hidden_sink.append(self.hyper_connection_mixer(hidden_states))
++                    mixed_cap, hidden_states = self.hyper_connection_mixer(
++                        hidden_states, write=write
++                    )
++                    write = None
++                    hidden_sink.append(mixed_cap)
++
++        if write is not None:
++            mixed_final, hidden_states = self.hyper_connection_mixer(
++                hidden_states, write=write
+             )
+-            if hidden_sink is not None and index in capture:
+-                hidden_sink.append(self.hyper_connection_mixer(hidden_states))
++        else:
++            mixed_final = self.hyper_connection_mixer(hidden_states)
  
          if hidden_sink is not None and capture_layer_ids == []:
              # Native Qwen4 MTP consumes the complete hyper-connection state,
-@@ -2012,17 +2089,69 @@
+@@ -1739,7 +1881,7 @@
+             # is reserved for that final pre-mixer capture; ordinary layer
+             # captures above retain their public, mixed hidden-state contract.
+             hidden_sink.append(hidden_states)
+-        return self.hyper_connection_mixer(hidden_states)
++        return mixed_final
+ 
+ 
+ @lru_cache(maxsize=None)
+@@ -1789,17 +1931,10 @@
+         del layer
+         return _qwen4_normalize_gated_delta_qk(q, k)
+ 
+-    def _hyper_connection(self, module, hidden_states):
+-        activate, mix_streams, injection_gate = _qwen4_hyper_pointwise(
+-            module.hc_count, module.hidden_size
++    def _hyper_connection(self, module, hidden_states, write=None):
++        return fast_hyper_connection(
++            module, hidden_states, write=write, linear_fn=self._linear
+         )
+-        normed = module.hc_norm(hidden_states)
+-        mix = activate(self._linear(module.input_mix_weight_down, normed))
+-        mixed = mix_streams(self._linear(module.input_mix_weight_up, mix), normed)
+-        if "block_inject_weight" not in module:
+-            return mixed
+-        injection = injection_gate(self._linear(module.block_inject_weight, normed))
+-        return mixed, hidden_states, injection
+ 
+     @staticmethod
+     def _inject(branch, hyper_input, injection_weights):
+@@ -1967,8 +2102,14 @@
+         mask,
+         cache,
+         position_ids,
++        *,
++        write=None,
++        defer_write=False,
+     ):
+         if "ple" in layer:
++            if write is not None:
++                hidden = self._inject(write[0], hidden, write[1])
++                write = None
+             hidden = hidden + self._ple(
+                 layer.ple,
+                 hidden,
+@@ -1978,7 +2119,7 @@
+             )
+ 
+         mixed, hyper_input, injection = self._hyper_connection(
+-            layer.attn_hyper_connection, hidden
++            layer.attn_hyper_connection, hidden, write=write
+         )
+         if layer.is_linear:
+             branch = self._gated_delta(layer.linear_attn, mixed, mask, cache)
+@@ -1990,12 +2131,13 @@
+                 position_ids,
+                 mask,
+             )
+-        hidden = self._inject(branch, hyper_input, injection)
+ 
+         mixed, hyper_input, injection = self._hyper_connection(
+-            layer.mlp_hyper_connection, hidden
++            layer.mlp_hyper_connection, hyper_input, write=(branch, injection)
+         )
+         branch = self._feed_forward(layer.mlp, mixed)
++        if defer_write:
++            return hyper_input, (branch, injection)
+         return self._inject(branch, hyper_input, injection)
+ 
+     def _model(
+@@ -2012,18 +2154,117 @@
              cache = [None] * len(model.layers)
          fa_mask = _create_qwen3_5_attention_mask(hidden, cache[model.fa_idx])
          ssm_mask = _create_qwen3_5_ssm_mask(hidden, cache[model.ssm_idx])
 -        for layer, layer_cache in zip(model.layers, cache):
 +        loop_rt = get_qwen4_loop_runtime(model.args)
++        step = 0
++        write = None
 +        if loop_rt is None or loop_rt.num_passes <= 1:
 +            for layer, layer_cache in zip(model.layers, cache):
 +                layer_mask = ssm_mask if layer.is_linear else fa_mask
-+                hidden = self._layer(
++                hidden, write = self._layer(
 +                    layer,
 +                    hidden,
 +                    inputs,
 +                    layer_mask,
 +                    layer_cache,
 +                    position_ids,
++                    write=write,
++                    defer_write=True,
 +                )
-+                mx.async_eval(hidden)
-+            return hidden
++                if step < EAGER_DISPATCH_WARMUP or step % EAGER_DISPATCH_EVERY == 0:
++                    mx.async_eval(hidden, *write)
++                step += 1
++            return hidden, write
 +
 +        n_layers = len(model.layers)
 +        needed_caches = n_layers + (loop_rt.num_passes - 1) * loop_rt.core_span
 +        if len(cache) < needed_caches:
 +            cache = list(cache) + [None] * (needed_caches - len(cache))
++        last_prelude = loop_rt.core_start - 1
 +        for index in range(loop_rt.core_start):
 +            layer = model.layers[index]
              layer_mask = ssm_mask if layer.is_linear else fa_mask
-             hidden = self._layer(
--                layer,
--                hidden,
--                inputs,
--                layer_mask,
+-            hidden = self._layer(
++            defer = index < last_prelude
++            out = self._layer(
+                 layer,
+                 hidden,
+                 inputs,
+                 layer_mask,
 -                layer_cache,
--                position_ids,
-+                layer, hidden, inputs, layer_mask, cache[index], position_ids
++                cache[index],
+                 position_ids,
++                write=write,
++                defer_write=defer,
              )
-             mx.async_eval(hidden)
+-            mx.async_eval(hidden)
+-        return hidden
++            if defer:
++                hidden, write = out
++            else:
++                hidden, write = out, None
++            if step < EAGER_DISPATCH_WARMUP or step % EAGER_DISPATCH_EVERY == 0:
++                mx.async_eval(hidden, *(write or ()))
++            step += 1
 +        anchor = hidden
++        last_core = loop_rt.core_end - 1
 +        for index in range(loop_rt.core_start, loop_rt.core_end):
 +            layer = model.layers[index]
 +            layer_mask = ssm_mask if layer.is_linear else fa_mask
-+            hidden = self._layer(
-+                layer, hidden, inputs, layer_mask, cache[index], position_ids
++            defer = index < last_core
++            out = self._layer(
++                layer,
++                hidden,
++                inputs,
++                layer_mask,
++                cache[index],
++                position_ids,
++                write=write,
++                defer_write=defer,
 +            )
-+            mx.async_eval(hidden)
++            if defer:
++                hidden, write = out
++            else:
++                hidden, write = out, None
++            if step < EAGER_DISPATCH_WARMUP or step % EAGER_DISPATCH_EVERY == 0:
++                mx.async_eval(hidden, *(write or ()))
++            step += 1
 +        s_first = hidden
 +        s_prev = s_first
 +        s_penultimate = None
@@ -187,20 +492,58 @@
 +                    cache[slot_base + j],
 +                    position_ids,
 +                )
-+                mx.async_eval(hidden)
++                if step < EAGER_DISPATCH_WARMUP or step % EAGER_DISPATCH_EVERY == 0:
++                    mx.async_eval(hidden)
++                step += 1
 +            s_prev = hidden
 +        hidden = loop_rt.apply_loop_cd(s_prev, s_first, s_penultimate)
 +        for index in range(loop_rt.core_end, n_layers):
 +            layer = model.layers[index]
 +            layer_mask = ssm_mask if layer.is_linear else fa_mask
-+            hidden = self._layer(
-+                layer, hidden, inputs, layer_mask, cache[index], position_ids
++            hidden, write = self._layer(
++                layer,
++                hidden,
++                inputs,
++                layer_mask,
++                cache[index],
++                position_ids,
++                write=write,
++                defer_write=True,
 +            )
-+            mx.async_eval(hidden)
-         return hidden
++            if step < EAGER_DISPATCH_WARMUP or step % EAGER_DISPATCH_EVERY == 0:
++                mx.async_eval(hidden, *write)
++            step += 1
++        return hidden, write
  
      def __call__(
-@@ -2236,6 +2365,15 @@
+         self,
+@@ -2035,16 +2276,21 @@
+         position_ids=None,
+         skip_logits=False,
+     ):
+-        hidden = self._model(
++        hidden, write = self._model(
+             language_model.model,
+             inputs,
+             cache,
+             inputs_embeds,
+             position_ids,
+         )
+-        logits_hidden = self._hyper_connection(
+-            language_model.model.hyper_connection_mixer, hidden
+-        )
++        if write is not None:
++            logits_hidden, hidden = self._hyper_connection(
++                language_model.model.hyper_connection_mixer, hidden, write=write
++            )
++        else:
++            logits_hidden = self._hyper_connection(
++                language_model.model.hyper_connection_mixer, hidden
++            )
+         if skip_logits:
+             logits = None
+         elif language_model.args.tie_word_embeddings:
+@@ -2236,6 +2482,15 @@
                  caches.append(ArraysCache(size=4 if "ple" in layer else 2))
              else:
                  caches.append(QSAKVCache())

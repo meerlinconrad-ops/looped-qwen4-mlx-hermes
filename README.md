@@ -156,6 +156,44 @@ python3 benchmarks/benchmark_suite.py --self-check
 
 ---
 
+## 🧪 5. Phase 2 — Fused Metal-Kernel & APC-Failsafe (07.12.2026)
+
+Aufbauend auf dem Loop-Setup aus Phase 1 wurden die heißen Pfade des Qwen4-Forward-Passes gefused und die APC-Prefill-Admission abgesichert. Alle Kernel-Änderungen sind **bit-exakt** zur Stock-Implementierung (kein Qualitätsverlust), die Geschwindigkeitsgewinne sind gemessen auf dem M1 Max:
+
+### Fused Metal-Kernel (`mlx_integration/fast_kernels.py`)
+
+| Kernel | Messung (Stock → fused) | Speedup | Bit-exakt |
+|---|---|---:|---|
+| PLE Conv1d (`rows=4`) | 0.831 ms → 0.240 ms | **3.46×** | ✅ |
+| PLE Conv1d (`rows=2048`) | 13.634 ms → 0.548 ms | **24.87×** | ✅ |
+| `norm_qk` + `gnorm` + `unorm` (`seq=1`) | 4.07 ms → 2.23 ms | **1.83×** | ✅ (max diff 0.0) |
+| `norm_qk` + `gnorm` + `unorm` (`seq=4`) | 4.38 ms → 2.44 ms | **1.80×** | ✅ |
+| `norm_qk` + `gnorm` + `unorm` (`seq=2048`) | 18.05 ms → 8.16 ms | **2.21×** | ✅ |
+
+Zusätzlich: `@mx.compile`-basierte RMS-Norm/Gated-RMS-Norm, gefusede Hyper-Connection mit deferred Injection (`write`/`defer_write`) und `mx.async_eval`-Eager-Dispatch alle 4 Layer-Schritte.
+
+### APC-Failsafe (`mlx_integration/ar_apc_failsafe.patch`)
+
+Zwei Änderungen in `mlx_vlm/generate/ar.py`, die den beobachteten `APCAdmissionError` bei langen Prompts (100k+ Token) beseitigen:
+
+1. **Prefix-bewusste Admission:** Der Warm-Prefix wird jetzt **vor** `prepare_prefill` aufgelöst und als `prefix_lengths` übergeben — `_make_room` evictet damit nicht mehr genau den Checkpoint, den die Anfrage gleich treffen will.
+2. **Cold-Prefill-Fallback statt Fehler:** Kann der APC-Budget eine Solo-Anfrage nicht fassen, wird eine ungecachte Cold-Prefill-Ausführung gestartet (mit `mx.clear_cache()`), statt die Anfrage mit `APCAdmissionError` abzubrechen. Gleiches gilt für einen fehlgeschlagenen Warm-Cache-Merge.
+
+### Wächter-Härtung (`configs/qwen4_start.sh` + `ai-stack-waechter.sh`)
+
+- Health-Timeout 15 s statt 5 s (keine Fehlalarme während großer 2048-Token-Prefill-Chunks)
+- 3-Strike-Fehlzähler vor `launchctl kickstart`, Fallback auf `qwen4_start.sh`
+- Akzeptiert `{"status":"healthy"}`, `preload_in_progress` und llama-server-Formate
+- Log-Rotation ab 50 MB, RAM-Vorprüfung (≥ 32 GB frei) vor dem Start
+
+### Produktiv-Konfiguration (`configs/qwen4_loop.env.example`)
+
+`QWEN4_LOOP_MODE=titus_t3` · `APC_MEMORY_MAX_GB=4.5` · `APC_MEMORY_RESERVE_GB=1.5` · `APC_CHECKPOINT_INTERVAL_TOKENS=4096` · `APC_CHECKPOINT_ENTRIES=2` · `DRAFT_BLOCK_SIZE=3` · `SERVER_THINKING_BUDGET=2048`
+
+> **Status:** Kernel-Bit-Exaktheit und Patch-Applikation sind verifiziert; die End-to-End-Abnahme (Benchmark gegen den laufenden Server) läuft nach dem Neustart.
+
+---
+
 ## 🙏 Credits & Referenzen
 
 - **Base Model:** [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) & [oMLX](https://github.com/jundot/omlx) (`oQ6e-mtp` Quantisierung & PLE SSD-Offload)
