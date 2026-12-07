@@ -280,7 +280,12 @@ def ref_logic_2_zebra() -> dict[str, dict[str, Any]]:
 def extract_python_code(text: str) -> str:
     blocks = re.findall(r"```(?:python)?\s*\n(.*?)```", text, flags=re.DOTALL | re.IGNORECASE)
     if blocks:
-        return blocks[-1].strip()
+        # Models often append a second, short usage/example block after the
+        # solution. Prefer the longest block that actually defines a function;
+        # fall back to the longest block, then to the last one.
+        with_def = [b for b in blocks if re.search(r"^\s*def\s+\w+\s*\(", b, re.MULTILINE)]
+        pool = with_def or blocks
+        return max(pool, key=len).strip()
     return text.strip()
 
 
