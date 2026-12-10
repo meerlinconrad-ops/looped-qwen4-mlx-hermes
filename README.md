@@ -217,7 +217,7 @@ Vollständiger Lauf über [`benchmarks/benchmark_suite.py`](benchmarks/benchmark
 - **Score:** **7/12 (58,33 %)** (`Code 2/3`, `Mathe 2/3`, `Tools 1/3`, `Logik 2/3`) — exakt auf Niveau von `stock_low` (`oQ6e` 6-Bit: 7/12).
 - **Ø Latenz:** **25,32 s** pro Aufgabe (**-33 %** gegenüber `stock_low` 37,8 s und **2,6× schneller** als `titus_t3_low` 66,1 s).
 - **Ø Durchsatz (Wall inkl. TTFT):** **48,31 tok/s** (Einzelaufgaben bis **56,2 tok/s** Wall, TTFT **0,43–0,85 s**).
-- **Key Takeaway:** `--spec 1` (1 MTP-Draft-Token pro Schritt) schlägt sowohl `--spec 0` als auch `--spec 2/3`, weil hohe Akzeptanzraten auf dem 1. Draft-Token ohne Verifikations-Overhead bei Fehlspekulationen mitgenommen werden. Produktives Startskript: [`configs/kapitsa_start.sh`](configs/kapitsa_start.sh).
+- **Key Takeaway:** `--spec 1` (1 MTP-Draft-Token pro Schritt) schlägt sowohl `--spec 0` als auch `--spec 2/3`, weil hohe Akzeptanzraten auf dem 1. Draft-Token ohne Verifikations-Overhead bei Fehlspekulationen mitgenommen werden. Produktives Startskript: [`configs/kapitsa_start.sh`](configs/kapitsa_start.sh) · Architektur- & Notfall-Handbuch: [`docs/FAILSAFE_RUNBOOK.md`](docs/FAILSAFE_RUNBOOK.md).
 
 ---
 
