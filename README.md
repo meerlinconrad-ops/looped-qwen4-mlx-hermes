@@ -2,8 +2,9 @@
 
 [![CI](https://github.com/meerlinconrad-ops/looped-qwen4-mlx-hermes/actions/workflows/ci.yml/badge.svg)](https://github.com/meerlinconrad-ops/looped-qwen4-mlx-hermes/actions/workflows/ci.yml)
 [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-M1_Max_64GB-black.svg)](#)
-[![MLX](https://img.shields.io/badge/Runtime-oMLX_%2F_mlx--vlm_0.8.3-blue.svg)](#)
-[![Benchmark Gain](https://img.shields.io/badge/Accuracy-+25.0_pp_(58.3%25_%E2%86%92_83.3%25)-brightgreen.svg)](#2-benchmark-matrix-12-aufgaben--12-konfigurationen--mtp--xhigh)
+[![MLX](https://img.shields.io/badge/Runtime-Kapitsa_0.2.43_%7C_mlx--vlm_0.8.3-blue.svg)](#)
+[![Peak Decode](https://img.shields.io/badge/Kapitsa_4bit_Decode-64.0_tok%2Fs_(M1_Max)-orange.svg)](#-6-phase-3--kapitsa--nace-aiqwen4-35b-a3b-mlx-4bit-10122026)
+[![Benchmark Gain](https://img.shields.io/badge/Looped_Accuracy-+25.0_pp_(58.3%25_%E2%86%92_83.3%25)-brightgreen.svg)](#2-benchmark-matrix-12-aufgaben--12-konfigurationen--mtp--xhigh)
 [![Warm TTFT](https://img.shields.io/badge/APC_Warm_TTFT-0.48s_(17.3x_faster)-purple.svg)](#3-mtp-speculative-decoding--apc-prefix-caching)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
@@ -26,7 +27,57 @@
 
 Dieses Repository dokumentiert mein produktives Local-AI-Setup für **Hermes Agent** auf einem **MacBook Pro M1 Max (64 GB Unified Memory)** und enthält den kompletten `@mx.compile`-MLX-Code sowie alle Rohdaten meines systematischen Benchmarkings über **Loop-Tiefen ($T=1, 2, 3$)**, **Adapter-Varianten (`Titus`, `Cold`, `LoopCD`)**, **Qwen4-Think-Levels (`off`, `low`, `high`, `xhigh`)**, **`thinking_budget` (Answer Reserve)** und **MTP Speculative Decoding (`draft-block-size` 0 / 2 / 3)**.
 
-Basis-Checkpoint ist **`Qwen4-35B-A3B-oQ6e-mtp-ple-offload`** (oMLX 6-Bit Mixed-Precision `6.665 bpw` Backbone + SSD-Offload der `17,9 GB` 3-Gramm-PLE-Tabelle → nur **~29 GB RAM resident**, Kaltstart in **9,4 Sekunden**).
+Basis-Checkpoints sind je nach Profil **`nace-ai/Qwen4-35B-A3B-MLX-4bit`** (Kapitsa Speed-Setup: **54–64 tok/s** Decode, **50–61,7 tok/s** bei 40k Kontext) bzw. **`Qwen4-35B-A3B-oQ6e-mtp-ple-offload`** (Looped `T=3` Reasoning-Setup: **83,3 %** Genauigkeit).
+
+---
+
+## ⚡ 0. Quickstart für jeden Apple Silicon Mac (Mac Studio / MacBook Pro / Mac mini)
+
+Dieses Repo bietet **zwei produktive Profile** — komplett reproduzierbar auf jedem Apple Silicon Mac ab **32 GB Unified Memory**:
+
+| Ziel | Engine & Modell | Decode (M1 Max 64 GB) | Suite-Score | Wann wählen? |
+|---|---|---:|---:|---|
+| **Max Speed** *(Alltag / Agenten)* | **Kapitsa 0.2.43** + `nace-ai/Qwen4-35B-A3B-MLX-4bit` (`--profile fast --spec 1`) | **54–64 tok/s** *(~50–62 tok/s @ 40k)* | 58,3 % (`7/12`) | **Standard-Empfehlung:** Hermes Agent, Claude Code, Tool-Calling, Coding & Chat in Echtzeit |
+| **Max Reasoning** *(Tiefe Logik)* | **`mlx_vlm` 0.8.3** + `oQ6e-mtp` + Looped `T=3` (`--draft-block-size 3`) | 21,9–23,9 tok/s | **83,3 % (`10/12`)** | Komplexe DP-Algorithmen & Wettbewerbs-Mathematik |
+
+### Hardware-Sizing (automatisch durch `configs/kapitsa_start.sh`)
+
+[`configs/kapitsa_start.sh`](configs/kapitsa_start.sh) erkennt den verbauten RAM (`hw.memsize`) automatisch und wählt passende Werte:
+
+| Mac-Klasse (Beispiele) | RAM | `--slots` | `--context` | Freier KV-Pool | Erwarteter Decode |
+|---|---:|---:|---:|---:|---|
+| **MacBook Pro** (M1–M4 Pro/Max) | 32–36 GB | `2` | `128k` | ~8–11 GB | ~40–65 tok/s |
+| **MacBook Pro / Mac Studio** (M1–M5 Max) | 48–64 GB | `4` | `256k` | **~29,7 GB** (1,1M tok) | **54–64 tok/s** *(M1 Max)* · bis 100+ *(M4/M5 Max)* |
+| **Mac Studio Ultra** (M1/M2/M3 Ultra, 800+ GB/s) | 96–192+ GB | `4` | `256k` | 60–150+ GB | **90–130+ tok/s** *(2× Speicherbandbreite)* |
+
+### In 3 Minuten nachbauen (Track A: Kapitsa 64 tok/s Setup)
+
+```bash
+# 1. Kapitsa installieren & Modell laden (~35,35 GB inkl. N-Gramm-Tabelle)
+brew install nace-ai/tap/kapitsa
+kapitsa pull nace-ai/Qwen4-35B-A3B-MLX-4bit
+
+# 2. Repo klonen & portables Startskript einrichten
+git clone https://github.com/meerlinconrad-ops/looped-qwen4-mlx-hermes.git
+cd looped-qwen4-mlx-hermes
+
+mkdir -p ~/.hermes/scripts ~/.hermes/logs
+cp configs/kapitsa_start.sh ~/.hermes/scripts/qwen4_start.sh
+cp configs/kapitsa_serve.env.example ~/.hermes/kapitsa_serve.env
+chmod +x ~/.hermes/scripts/qwen4_start.sh
+
+# 3. Failsafe starten (prüft Binary, Modell, freien RAM & /v1/models)
+~/.hermes/scripts/qwen4_start.sh
+
+# 4. Verifizieren & eigenen Benchmark fahren
+curl -sf http://127.0.0.1:8006/health
+QWEN4_MODEL_ID="nace-ai/Qwen4-35B-A3B-MLX-4bit" python3 benchmarks/benchmark_suite.py \
+  --label my_mac_kapitsa --effort low --thinking-budget 1536
+```
+
+> **Autostart & Fail-Safe (launchd):** Optional [`configs/com.mtplx.qwen4.plist`](configs/com.mtplx.qwen4.plist) (`YOUR_USER` durch `whoami` ersetzen) nach `~/Library/LaunchAgents/` kopieren und per `launchctl load ~/Library/LaunchAgents/com.mtplx.qwen4.plist` aktivieren. Für Notfall-Recovery & Rollback siehe [`docs/FAILSAFE_RUNBOOK.md`](docs/FAILSAFE_RUNBOOK.md).
+
+*(Für Track B — Looped `T=3` mit `83,3 %` Genauigkeit — siehe [Abschnitt 4](#-4-installation--nachbau-in-3-minuten).)*
 
 ---
 

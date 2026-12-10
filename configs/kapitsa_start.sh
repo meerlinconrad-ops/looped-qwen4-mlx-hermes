@@ -1,28 +1,59 @@
 #!/bin/bash
-# Failsafe-Start Qwen4-35B-A3B (Kapitsa + nace-ai/Qwen4-35B-A3B-MLX-4bit) auf Port 8006.
-# Prüft Binary + Modell + RAM, räumt alte Instanzen, startet, verifiziert Health & /v1/models.
+# Portabler Failsafe-Start für Qwen4-35B-A3B (Kapitsa + nace-ai/Qwen4-35B-A3B-MLX-4bit).
+# Passt Slots & Kontext automatisch an Mac-RAM (32 GB / 64 GB / Mac Studio 96–192+ GB) an.
 # Exit 0 = gesund. 10-18 = Fehler (Log lesen).
 
 set -uo pipefail
 ulimit -n 65536 2>/dev/null || ulimit -n 10240 2>/dev/null || true
 
-LOG="$HOME/.hermes/logs/qwen4-serve.log"
-MODEL="nace-ai/Qwen4-35B-A3B-MLX-4bit"
-MODEL_DIR="$HOME/.cache/kapitsa/models/nace-ai--Qwen4-35B-A3B-MLX-4bit"
-KAPITSA_BIN="${KAPITSA_BIN:-/opt/homebrew/bin/kapitsa}"
-PORT=8006
-CONTEXT="${KAPITSA_CONTEXT:-256k}"
-SLOTS="${KAPITSA_SLOTS:-4}"
-SPEC_DEPTH="${KAPITSA_SPEC:-1}"
+ENV_FILE="${KAPITSA_ENV_FILE:-$HOME/.hermes/kapitsa_serve.env}"
+if [ -f "$ENV_FILE" ]; then
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+fi
+
+LOG="${KAPITSA_LOG:-$HOME/.hermes/logs/qwen4-serve.log}"
+MODEL="${MODEL:-nace-ai/Qwen4-35B-A3B-MLX-4bit}"
+KAPITSA_HOME_DIR="${KAPITSA_HOME:-$HOME/.cache/kapitsa}"
+MODEL_SUBDIR="${MODEL//\//--}"
+MODEL_DIR="$KAPITSA_HOME_DIR/models/$MODEL_SUBDIR"
+
+if [ -z "${KAPITSA_BIN:-}" ]; then
+  KAPITSA_BIN="$(command -v kapitsa 2>/dev/null || true)"
+  for candidate in /opt/homebrew/bin/kapitsa /usr/local/bin/kapitsa "$HOME/.local/bin/kapitsa"; do
+    [ -z "$KAPITSA_BIN" ] && [ -x "$candidate" ] && KAPITSA_BIN="$candidate"
+  done
+fi
+
+PORT="${PORT:-8006}"
+HOST="${KAPITSA_HOST:-127.0.0.1}"
 PROFILE="${KAPITSA_PROFILE:-fast}"
+SPEC_DEPTH="${KAPITSA_SPEC:-1}"
+DISK_CACHE="${KAPITSA_DISK_CACHE:-auto}"
+
+# Automatische RAM-Erkennung (funktioniert auf MacBook Pro, Mac mini & Mac Studio)
+TOTAL_RAM_GB=$(sysctl -n hw.memsize 2>/dev/null | awk '{print int($1/1073741824)}' || echo 64)
+if [ "$TOTAL_RAM_GB" -lt 48 ]; then
+  DEFAULT_SLOTS=2
+  DEFAULT_CTX="128k"
+  DEFAULT_MIN_FREE=21000
+else
+  DEFAULT_SLOTS=4
+  DEFAULT_CTX="256k"
+  DEFAULT_MIN_FREE=24000
+fi
+
+SLOTS="${KAPITSA_SLOTS:-$DEFAULT_SLOTS}"
+CONTEXT="${KAPITSA_CONTEXT:-$DEFAULT_CTX}"
+MIN_FREE_MB="${MIN_FREE_MB:-$DEFAULT_MIN_FREE}"
 
 mkdir -p "$(dirname "$LOG")"
 log(){ echo "$(date '+%F %T') $*" >> "$LOG"; }
 
-log "=== Start (Kapitsa) ==="
+log "=== Start (Kapitsa, RAM=${TOTAL_RAM_GB}GB) ==="
 
-[ -x "$KAPITSA_BIN" ] || { log "FEHLER: kapitsa fehlt: $KAPITSA_BIN"; exit 10; }
-[ -f "$MODEL_DIR/config.json" ] || { log "FEHLER: config.json fehlt in $MODEL_DIR"; exit 13; }
+[ -n "$KAPITSA_BIN" ] && [ -x "$KAPITSA_BIN" ] || { log "FEHLER: kapitsa Binary nicht gefunden"; exit 10; }
+[ -f "$MODEL_DIR/config.json" ] || { log "FEHLER: Modell fehlt in $MODEL_DIR (kapitsa pull $MODEL)"; exit 13; }
 
 check_qwen4_health() {
   local h m
@@ -53,11 +84,10 @@ if lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; then
   sleep 2
 fi
 
-# RAM: Kapitsa 4-Bit belegt ~24 GB resident. Unter 24 GB frei nicht starten.
 FREE_MB=$(vm_stat | awk '/Pages free/ {gsub(/\./,"",$3); f=$3} /Pages inactive/ {gsub(/\./,"",$3); i=$3} END {print int((f+i)*16384/1048576)}')
 PCT=$(memory_pressure 2>/dev/null | awk -F': ' '/free percentage/ {print $2}' | tr -dc '0-9')
-if [ "${FREE_MB:-0}" -lt 24000 ]; then
-  log "FEHLER: ${FREE_MB} MB frei (${PCT:-?}%), brauche >= 24000 MB"
+if [ "${FREE_MB:-0}" -lt "$MIN_FREE_MB" ]; then
+  log "FEHLER: ${FREE_MB} MB frei (${PCT:-?}%), brauche >= ${MIN_FREE_MB} MB"
   exit 15
 fi
 
@@ -71,17 +101,21 @@ if [ -f "$LOG" ]; then
   fi
 fi
 
+EXTRA_FLAGS=()
+[ "$HOST" = "127.0.0.1" ] && EXTRA_FLAGS+=(--private)
+
 cd "$HOME" || exit 16
 nohup "$KAPITSA_BIN" serve \
   --model "$MODEL" \
-  --host 127.0.0.1 \
+  --host "$HOST" \
   --port "$PORT" \
-  --private \
+  "${EXTRA_FLAGS[@]}" \
   --profile "$PROFILE" \
   --idle-unload 0 \
   --context "$CONTEXT" \
   --slots "$SLOTS" \
   --spec "$SPEC_DEPTH" \
+  --disk-cache "$DISK_CACHE" \
   >> "$LOG" 2>&1 &
 PID=$!
 log "gestartet PID $PID (kapitsa, model=$MODEL, profile=$PROFILE, spec=$SPEC_DEPTH, slots=$SLOTS, ctx=$CONTEXT), ${FREE_MB} MB frei (${PCT:-?}%)"
