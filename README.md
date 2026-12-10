@@ -194,6 +194,33 @@ Zwei Änderungen in `mlx_vlm/generate/ar.py`, die den beobachteten `APCAdmission
 
 ---
 
+## 🚀 6. Phase 3 — Kapitsa + `nace-ai/Qwen4-35B-A3B-MLX-4bit` (10.12.2026)
+
+Für maximalen Durchsatz auf dem **M1 Max (64 GB)** wurde zusätzlich der Wechsel auf **Kapitsa (`v0.2.43`)** mit **`nace-ai/Qwen4-35B-A3B-MLX-4bit`** (`--profile fast`, `--spec 1`, `--slots 4`, `--context 256k`, SSD-Prefix-Cache + Neural-Engine-Prefill) gegen `mlx_vlm.server` (`0.8.3`) gemessen:
+
+### Einzel- & Parallel-Benchmarks (M1 Max 64 GB, `250` Tokens)
+
+| Engine & Checkpoint | Setup | Code (Decode) | Deutsch (Decode) | Parallel (2× / 4×) |
+|---|---|---:|---:|---:|
+| `mlx_vlm` · `oQ6e-mtp-ple-offload` | `titus_t3` + MTP `bs=3` | — | 12,2 tok/s *(Wall)* | 18,8 tok/s *(2×)* |
+| `mlx_vlm` · `oQ6e-mtp-ple-offload` | `loop=off` + MTP `bs=3` | — | 15,6 tok/s *(Wall)* | 31,1 tok/s *(2×)* |
+| `mlx_vlm` · `unsloth/Qwen4-35B-A3B-MLX-4bit` | `loop=off` + MTP `bs=3` | 38,1 tok/s | 27,1 tok/s | 34,9 tok/s *(2×)* |
+| `mlx_vlm` · `unsloth/Qwen4-35B-A3B-MLX-4bit` | `loop=off` + `no-mtp` | 36,5 tok/s | 37,3 tok/s | 35,7 tok/s *(2×)* |
+| `kapitsa` · `nace-ai/Qwen4-35B-A3B-MLX-4bit` | `--profile fast --spec 2` | 54,1 tok/s | 42,6 tok/s | 35,1 / 38,4 tok/s |
+| `kapitsa` · `nace-ai/Qwen4-35B-A3B-MLX-4bit` | `--profile fast --spec 0` | 58,3 tok/s | 51,5 tok/s | — |
+| **`kapitsa` · `nace-ai/Qwen4-35B-A3B-MLX-4bit`** *(Produktiv)* | **`--profile fast --spec 1`** | **64,0 tok/s** *(62,8 Wall)* | **54,1 tok/s** *(52,9 Wall)* | **35,1 / 38,4 tok/s** |
+
+### 12-Aufgaben-Suite (`kapitsa_4bit_spec1_low`)
+
+Vollständiger Lauf über [`benchmarks/benchmark_suite.py`](benchmarks/benchmark_suite.py) (`--effort low --thinking-budget 1536`, Rohdaten in [`benchmarks/results/kapitsa_4bit_spec1_low.json`](benchmarks/results/kapitsa_4bit_spec1_low.json)):
+
+- **Score:** **7/12 (58,33 %)** (`Code 2/3`, `Mathe 2/3`, `Tools 1/3`, `Logik 2/3`) — exakt auf Niveau von `stock_low` (`oQ6e` 6-Bit: 7/12).
+- **Ø Latenz:** **25,32 s** pro Aufgabe (**-33 %** gegenüber `stock_low` 37,8 s und **2,6× schneller** als `titus_t3_low` 66,1 s).
+- **Ø Durchsatz (Wall inkl. TTFT):** **48,31 tok/s** (Einzelaufgaben bis **56,2 tok/s** Wall, TTFT **0,43–0,85 s**).
+- **Key Takeaway:** `--spec 1` (1 MTP-Draft-Token pro Schritt) schlägt sowohl `--spec 0` als auch `--spec 2/3`, weil hohe Akzeptanzraten auf dem 1. Draft-Token ohne Verifikations-Overhead bei Fehlspekulationen mitgenommen werden. Produktives Startskript: [`configs/kapitsa_start.sh`](configs/kapitsa_start.sh).
+
+---
+
 ## 🙏 Credits & Referenzen
 
 - **Base Model:** [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) & [oMLX](https://github.com/jundot/omlx) (`oQ6e-mtp` Quantisierung & PLE SSD-Offload)
